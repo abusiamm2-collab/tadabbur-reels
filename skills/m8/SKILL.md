@@ -38,17 +38,53 @@ Separate from M2/DHIKR and from M7: no DHIKR signature, no logo end card, no cha
 0. **Setup**: write the library below to `m8lib.py` in the working folder and copy `assets/page_logo.png` from this skill's base directory next to it as `page_logo.png` (the medallion is skipped if the file is missing, so always copy it).
 1. **Pick the ayah + audio (no link needed).** Two ways in:
    - **He asks for an ayah or says "random/عشوائي"**: first read the memory file `/areas/tadabbur-page.md` (section "Ayat already made (M7 + M8)") and **never pick an ayah already listed there** (it includes M7 ayat too). For a random pick, choose from the pool below with `random.choice`, skipping used ones; keep it only if the Minshawi audio is 6-40 s, else pick again.
-     Pool (standalone, reflective): 2:45 2:152 2:153 2:156 2:186 2:201 2:216 3:8 3:139 3:173 3:185 6:162 7:56 9:51 10:62 11:115 12:86 12:87 13:28 14:7 14:41 15:98 16:97 17:80 18:46 20:46 20:130 21:83 21:87 23:115 25:74 26:80 27:62 28:24 29:69 33:41 35:15 39:10 39:53 40:44 40:60 50:16 51:56 57:20 59:10 67:2 93:5 112:1
+     Pool (standalone, reflective): 2:45 2:152 2:153 2:156 2:201 2:216 3:8 3:139 3:173 3:185 6:162 7:56 9:51 10:62 11:115 12:86 13:28 14:7 14:41 15:98 16:97 17:80 18:46 20:46 20:130 21:83 21:87 23:115 25:74 26:80 27:62 28:24 29:69 33:41 35:15 39:10 39:53 40:44 40:60 50:16 51:56 57:20 59:10 67:2 93:5 112:1 3:26 3:190 3:200 4:28 6:59 7:205 8:46 10:57 13:11 14:34 16:18 16:128 18:10 20:25 20:114 22:46 23:1 24:35 31:17 33:70 35:2 39:9 41:30 42:30 47:7 49:10 49:13 55:60 57:4 64:11 65:2 65:3 73:8 76:9 87:17 89:27 94:5 103:3
      Audio = real recording, ayah by ayah (never generated): `https://everyayah.com/data/Minshawy_Murattal_128kbps/SSSAAA.mp3` (3-digit surah + 3-digit ayah, e.g. 002186). Fallbacks in order: `https://cdn.islamic.network/quran/audio/128/ar.minshawi/N.mp3` (N = ayah number counted across the whole Quran, from api.alquran.cloud `data.number`), then Alafasy `https://everyayah.com/data/Alafasy_128kbps/SSSAAA.mp3`. Several ayat in one reel: download each and concat with ffmpeg. Use the mp3 as `audio` in job.json. These hosts (everyayah.com, cdn.islamic.network) are in his allowed domains; if a download is refused by the network, tell him in one line to add the host under Settings > Capabilities on claude.ai in a browser.
    - **He sends a Facebook/Instagram reel link**: download with yt-dlp (`pip install --break-system-packages yt-dlp`): `yt-dlp -q -o 'reel.%(ext)s' URL`. The audio is used as is; the original video is never shown. Remind him once, briefly, that the right to use the recitation is his responsibility, only if the clip shows another page's watermark.
    - **After delivering**, append the ayah (e.g. `2:186`) to the "Ayat already made" line in `/areas/tadabbur-page.md` with the memory tools (read it first for the version), so the next pick never repeats it.
-2. **Transcribe**: ffmpeg → 16 kHz mono wav; faster-whisper large-v3 (`language='ar', word_timestamps=True, beam_size=5`), load audio via soundfile as a numpy array. Recitations stretch words (madd), so check starts against an RMS energy envelope (50 ms windows) and move word starts onto the real onsets after pauses; the first word starts at the first sound, not 0.0.
+2. **Transcribe** (timing rules learned on real reels):
+   - Use the script below (`whisper_words.py`), then print an RMS envelope (50 ms windows, threshold ~6-8 % of max, as rows of #/. per second) and compare.
+   - The first word starts at the first sound (Minshawi files have ~0.6-1 s of silence), never 0.0.
+   - Whisper often gives slow murattal words late; a long silence (> 0.3 s) means the next word starts right after it.
+   - A very short gap (50-150 ms) inside continuous sound is usually the closure of a stop letter (ق ك ت د ب ط ج) at the start of a word: move that word's start onto the gap's end when whisper's time is within ~0.7 s.
+   - Whisper may split one Uthmani token (يَٰبَنِىَّ → يا + بني) or merge two: always end with exactly one start per Uthmani token, increasing.
+   - Use the waqf marks (ۖ ۗ ۚ) and pauses for page breaks.
+   ```python
+   # whisper_words.py — word timings from a.wav (16 kHz mono)
+   import soundfile as sf, json
+   from faster_whisper import WhisperModel
+   a, sr = sf.read('a.wav', dtype='float32')
+   m = WhisperModel('large-v3', device='cpu', compute_type='int8')
+   segs, _ = m.transcribe(a, language='ar', word_timestamps=True, beam_size=5)
+   W = []
+   for s in segs:
+       print(s.text)
+       for w in s.words: W.append([w.word.strip(), round(w.start, 2), round(w.end, 2)])
+   json.dump(W, open('words.json', 'w'), ensure_ascii=False); print(W)
+   ```
+   Original note:  ffmpeg → 16 kHz mono wav; faster-whisper large-v3 (`language='ar', word_timestamps=True, beam_size=5`), load audio via soundfile as a numpy array. Recitations stretch words (madd), so check starts against an RMS energy envelope (50 ms windows) and move word starts onto the real onsets after pauses; the first word starts at the first sound, not 0.0.
 3. **Text**: fetch the Uthmani text (rule above), build tokens, starts (one per token), last_end (end of the last word), pages (2 lines each, ~2-5 words per line, break at waqf marks and meaning), marks for completed ayat.
 4. **Footage**: Pixabay API. The key is NOT stored here (this repo is public): take it from the scheduled task prompt, or ask Mohammed for it; at setup write it to `.pixabay_env` as `PIXABAY_KEY=...` and read it from there (never print it in replies or commit it). Search `https://pixabay.com/api/videos/?key=KEY&q=...&safesearch=true&per_page=30`, filter tags (no people/animals/boats/city/text/ai generated), choose one family and 1-3 clips (one clip for the whole reel is fine), **prefer vertical 4K clips (2160x3840)** — they look clearly sharper than cropped landscape; use landscape 4K only when no vertical clip of the family exists. Exclude CGI/stylized/cartoon-looking clips (fake light beams, painted trees) and clips with man-made objects or possible people anywhere in frame (benches, bins, fences up close, parks) — check full-size frames, not only thumbnails. Download for sharpness: a vertical clip needs ≥1920 px height (`videos.medium` if it is, else `large`); a landscape clip must be the 4K `large` version (3840x2160) so the 9:16 crop is ≥1080 px wide — never crop a 2560 or 1920 landscape clip (it gets upscaled and looks soft, and Facebook flags it as low resolution), make a contact sheet (ffmpeg fps=0.5 tile) and look at it. Needs pixabay.com, cdn.pixabay.com in his allowed domains (already added).
 5. **Background**: `build_bg(clips, dur, 'bg.mp4')` with scene changes on page/phrase starts. dur = last_end + ~0.6 s.
 6. **Check**: write job.json and run `python3 m8lib.py job.json check`, look at the frames (one per page): text readable, highlight on the right word, dots correct, no people in frame. Fix, then render: `python3 m8lib.py job.json`.
 7. **Quality**: output is 1080x1920, H.264 High 4.2, CRF 15 slow (≈18-27 Mbps with moving 4K footage; verify with ffprobe before sending), bt709, 30 fps (render() does this). Tell Mohammed once, if he reports low resolution on Facebook: upload the downloaded MP4 directly (not via WhatsApp), and in the Facebook app turn on Settings > Media > Upload HD video.
 8. **Deliver** with SendUserFile: the MP4 (name like `TDB_rum21_v1.mp4`) **and its cover JPG**, then log the ayah in memory (step 1) and in the repo's `state/used.txt`. **Every single video, including every re-render or new version (v2, v3…), comes with the caption + hashtags in the same reply** — Mohammed asked never to forget this. Give them ready to copy in a code block, nothing else except a one-line note if something needs his action. A video sent without its caption block is an incomplete delivery.
+
+## Permissions this skill needs (also in the repo: skills/الأذونات.md)
+- **Allowed domains** (claude.ai in a browser → Settings → Capabilities): pixabay.com, cdn.pixabay.com, everyayah.com, cdn.islamic.network, api.alquran.cloud, raw.githubusercontent.com, github.com, huggingface.co (Whisper model), pypi.org.
+- **Connectors**: Windsor.ai Social Media with `facebook_organic` on page تدبّر (account 1465711363295484) and Write actions on; GitHub push access to abusiamm2-collab/tadabbur-reels (add_repo).
+- **Pixabay key**: private; never in the public repo.
+- **Scheduled task**: «تدبّر — نشر ريل تلقائي (10 / 2 / 6)», automatic approval (Mohammed asked: no approval per video), push notification after each run, cloud only.
+
+## Decisions log (what Mohammed chose, and why — do not undo without asking)
+- Look = test styles 6 + 7 merged (big gold word in the middle + full ayah in a frosted glass card); chosen from 10 style options.
+- Page name font = clear Naskh (Aref Ruqaa rejected: «تدبّر» was not readable).
+- Dimming = "version 3": light, footage colours alive (the heavy M7-style dimming hid the footage).
+- Layout = "solution 2": out of respect for the Quran nothing of the page identity sits above the Quran text; identity row with a larger logo circle (92 px) under the card; all inside Facebook's safe zones.
+- Background = M7 rules (max 3 clips, ONE visual family; he rejected a grey misty field that broke the family), vertical 4K first (he noticed M7 looked sharper → it used vertical clips).
+- Audio = Minshawi murattal recordings fetched directly per ayah (real recordings, not generated); reel links still accepted.
+- Every ayah new (log in memory + repo state/used.txt), every video with cover + caption + hashtags, replies only in Jordanian Arabic.
+- Publishing = automatic, 3 a day at 10:00 / 14:00 / 18:00 Amman, prepared one slot ahead.
 
 ## Automatic publishing (Facebook page تدبّر) — set up Dec 2026
 Mohammed asked for **3 reels a day at 10:00, 14:00 and 18:00 (Asia/Amman), published automatically with no approval per video**, each on a new ayah, each prepared well before its slot, each with a cover and caption.
